@@ -16,7 +16,11 @@
  *   - length (metros): la longitud de la ficha va en la primera geometría de cada
  *     obra y 0 en las demás, para que sumar por obra dé el total. Si la ficha no
  *     tiene longitud, cada geometría lleva su largo calculado sobre el trazado.
- *   - FechaPavimento solo en obras Finalizadas (en las demás la fecha es prevista).
+ *   - FechaPavimento: en obras Finalizadas, la fecha de fin de la ficha (en las
+ *     demás es prevista). Si no la hay, o la obra no está terminada, los tramos ya pavimentados
+ *     (surface de pavimento) llevan la FechaPavimento de su fila del GeoPackage,
+ *     para que el Pavimentómetro cuente los avances parciales; esos tramos van
+ *     primero en cada obra porque el Pavimentómetro toma los datos del primero.
  *   - link_finished / link_progress: la nota más reciente vinculada a la obra,
  *     o la ficha si no hay notas.
  *
@@ -35,6 +39,15 @@ add_action('rest_api_init', function () {
         },
     ]);
 });
+
+/** Fecha de una fila del GeoPackage ('YYYY-MM-DD...' o 'Ymd') → ISO, o null */
+function viable_export_row_date($value) {
+    $value = trim((string) $value);
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $value, $m)) {
+        return $m[1] . $m[2] . $m[3];
+    }
+    return $value;
+}
 
 /** 'Ymd' (formato interno de ACF) → 'YYYY-MM-DDT00:00:00Z' */
 function viable_export_iso_date($ymd) {
@@ -97,7 +110,7 @@ function viable_build_export_geojson() {
 
     $meters_per_unit = viable_get_length_unit() === 'km' ? 1000 : 1;
     $base = [];
-    $seen = [];
+    $by_code = [];
     $features = [];
 
     foreach (viable_read_gpkg_rows() as $row) {
@@ -142,22 +155,44 @@ function viable_build_export_geojson() {
                     'url'               => $url,
                 ],
                 'length_m' => is_numeric($length) ? round((float) $length * $meters_per_unit) : null,
+                'note'     => $note,
             ];
         }
 
-        $first = !isset($seen[$code]);
-        $seen[$code] = true;
-        $length_m = $base[$pid]['length_m'];
+        $segment = viable_feature_segment_status($row);
+        $props = $base[$pid]['props'];
+        // Tramo ya pavimentado de una obra sin terminar: fecha del tramo
+        if ($props['FechaPavimento'] === null && $segment === 'done') {
+            $row_date = viable_export_iso_date(viable_export_row_date($row['FechaPavimento'] ?? ''));
+            if ($row_date !== null) {
+                $props['FechaPavimento'] = $row_date;
+                $props['link_finished'] = $base[$pid]['note'];
+            }
+        }
 
-        $features[] = [
+        $by_code[$code][] = [
             'type'       => 'Feature',
             'geometry'   => $row['geometry'],
-            'properties' => $base[$pid]['props'] + [
+            'properties' => $props + [
                 'surface' => isset($row['surface']) && $row['surface'] !== '' ? $row['surface'] : null,
-                'segment' => viable_feature_segment_status($row),
-                'length'  => $length_m !== null ? ($first ? $length_m : 0) : round(viable_geometry_length_m($row['geometry'])),
+                'segment' => $segment,
             ],
         ];
+    }
+
+    // Por obra: los tramos con FechaPavimento primero; la longitud de la ficha
+    // va en el primero y 0 en los demás (o el largo de cada trazado si no hay)
+    foreach ($by_code as $code => $list) {
+        usort($list, function ($a, $b) {
+            return ($a['properties']['FechaPavimento'] === null) <=> ($b['properties']['FechaPavimento'] === null);
+        });
+        $length_m = $base[$projects[$code]]['length_m'];
+        foreach ($list as $i => $feature) {
+            $feature['properties']['length'] = $length_m !== null
+                ? ($i === 0 ? $length_m : 0)
+                : round(viable_geometry_length_m($feature['geometry']));
+            $features[] = $feature;
+        }
     }
 
     $result = ['type' => 'FeatureCollection', 'features' => $features];
