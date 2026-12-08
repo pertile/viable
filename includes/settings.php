@@ -123,6 +123,19 @@ function viable_map_client_config() {
     return ['mapbox' => $mapbox, 'defaultBase' => $default, 'bearing' => viable_get_map_bearing()];
 }
 
+/**
+ * Publica el token de Mapbox como window.MAPBOX_TOKEN para los mapas Mapbox GL
+ * que no son del plugin (Pavimentómetro y mapas embebidos en notas), que lo
+ * leen de ahí. Es un token público (pk.), el mismo que ya usan los mapas.
+ */
+add_action('wp_head', function () {
+    $token = viable_setting('mapbox_token');
+    if ($token === '') {
+        return;
+    }
+    printf("<script>window.MAPBOX_TOKEN = window.MAPBOX_TOKEN || %s;</script>\n", wp_json_encode($token));
+}, 1);
+
 /** Rotación de los mapas en grados (convención de Mapbox: 45 = el noreste queda arriba). */
 function viable_get_map_bearing() {
     $b = viable_setting('map_bearing');
