@@ -4,7 +4,7 @@
  * Capas comunes para todos los mapas de Viable:
  *   - Fondos intercambiables: Mapa (OpenStreetMap) y Satélite (Esri World Imagery)
  *   - Planos georreferenciados por proyecto, leídos de archivos .pmtiles
- *   - Control de opacidad para los planos
+ *   - Control de opacidad para el fondo y para los planos
  *
  * Uso:
  *   const layers = ViableMapLayers.setup(map);
@@ -181,42 +181,65 @@
     });
   }
 
-  /* ── Control de opacidad ──────────────────────────────────────── */
-  function createOpacityControl(onChange) {
-    const ctrl = L.control({ position: 'bottomright' });
-    ctrl.onAdd = function () {
-      const div = L.DomUtil.create('div', 'viable-planos-opacity');
-      const label = document.createElement('label');
-      const text = document.createElement('span');
-      text.textContent = 'Planos';
-      const input = document.createElement('input');
-      input.type = 'range';
-      input.min = '0';
-      input.max = '100';
-      input.step = '5';
-      input.setAttribute('aria-label', 'Opacidad de los planos');
-      const value = document.createElement('span');
-      value.className = 'viable-planos-opacity-value';
-      label.appendChild(text);
-      label.appendChild(input);
-      label.appendChild(value);
-      div.appendChild(label);
+  /* ── Control de opacidad (fondo y planos) ─────────────────────── */
+  function createSliderRow(title, ariaLabel, onChange) {
+    const label = document.createElement('label');
+    const text = document.createElement('span');
+    text.textContent = title;
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = '0';
+    input.max = '100';
+    input.step = '5';
+    input.setAttribute('aria-label', ariaLabel);
+    const value = document.createElement('span');
+    value.className = 'viable-planos-opacity-value';
+    label.appendChild(text);
+    label.appendChild(input);
+    label.appendChild(value);
 
-      input.addEventListener('input', function () {
-        value.textContent = input.value + '%';
-        onChange(input.value / 100);
-      });
+    input.addEventListener('input', function () {
+      value.textContent = input.value + '%';
+      onChange(input.value / 100);
+    });
 
-      ctrl.setValue = function (v) {
+    return {
+      el: label,
+      setValue: function (v) {
         input.value = String(Math.round(v * 100));
         value.textContent = input.value + '%';
-      };
+      }
+    };
+  }
 
+  function createOpacityControl(onBaseChange, onPlanosChange) {
+    const ctrl = L.control({ position: 'bottomright' });
+    const baseRow = createSliderRow('Fondo', 'Opacidad del mapa de fondo', onBaseChange);
+    const planosRow = createSliderRow('Planos', 'Opacidad de los planos', onPlanosChange);
+    baseRow.setValue(1);
+    planosRow.el.style.display = 'none';
+
+    ctrl.onAdd = function () {
+      const div = L.DomUtil.create('div', 'viable-planos-opacity');
+      div.appendChild(baseRow.el);
+      div.appendChild(planosRow.el);
       L.DomEvent.disableClickPropagation(div);
       L.DomEvent.disableScrollPropagation(div);
       return div;
     };
+    ctrl.setBaseValue = baseRow.setValue;
+    ctrl.setPlanosValue = planosRow.setValue;
+    ctrl.showPlanos = function (show) { planosRow.el.style.display = show ? '' : 'none'; };
     return ctrl;
+  }
+
+  /** Aplica opacidad a un fondo (capa de teselas o grupo de capas, como Satélite + etiquetas). */
+  function setBaseOpacity(layer, v) {
+    if (typeof layer.setOpacity === 'function') {
+      layer.setOpacity(v);
+    } else if (typeof layer.eachLayer === 'function') {
+      layer.eachLayer(function (l) { setBaseOpacity(l, v); });
+    }
   }
 
   /* ── API pública ──────────────────────────────────────────────── */
@@ -241,27 +264,32 @@
 
     let planos = [];
     let userOpacity = null;
-    let opacityShown = false;
+    let baseOpacity = 1;
+
+    // Al atenuar el fondo, el mapa se aclara hacia blanco (no hacia el gris de Leaflet)
+    // para que las líneas finas de los planos de obra se distingan mejor.
+    function applyBaseOpacity() {
+      Object.keys(bases).forEach(function (name) { setBaseOpacity(bases[name], baseOpacity); });
+      map.getContainer().classList.toggle('viable-map-base-faded', baseOpacity < 1);
+    }
 
     const opacityCtrl = createOpacityControl(function (v) {
+      baseOpacity = v;
+      applyBaseOpacity();
+    }, function (v) {
       userOpacity = v;
       planos.forEach(function (l) { l.setOpacity(v); });
     });
+    opacityCtrl.addTo(map);
 
     function refreshOpacityControl() {
       const zoom = map.getZoom();
       const visible = planos.filter(function (l) {
         return map.hasLayer(l) && zoom >= l.options.minZoom;
       });
-      if (visible.length && !opacityShown) {
-        opacityCtrl.addTo(map);
-        opacityShown = true;
-      } else if (!visible.length && opacityShown) {
-        map.removeControl(opacityCtrl);
-        opacityShown = false;
-      }
-      if (opacityShown) {
-        opacityCtrl.setValue(userOpacity !== null ? userOpacity : visible[0].options.opacity);
+      opacityCtrl.showPlanos(visible.length > 0);
+      if (visible.length) {
+        opacityCtrl.setPlanosValue(userOpacity !== null ? userOpacity : visible[0].options.opacity);
       }
     }
 

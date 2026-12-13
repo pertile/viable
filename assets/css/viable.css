@@ -1331,6 +1331,15 @@ a.viable-ver-mas-btn:hover {
   font-size: 0.75rem;
   line-height: 1.2;
 }
+.viable-planos-opacity label + label {
+  margin-top: 4px;
+}
+.viable-planos-opacity label > span:first-child {
+  min-width: 3.4em;
+}
+.leaflet-container.viable-map-base-faded {
+  background: #fff;
+}
 .viable-planos-opacity label {
   display: flex;
   align-items: center;
