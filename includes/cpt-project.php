@@ -84,12 +84,12 @@ add_action('wp_enqueue_scripts', function () {
 });
 
 /**
- * Verifica si un código de proyecto ya está en uso por OTRO proyecto.
+ * Devuelve el ID de OTRO proyecto que ya usa el código, o 0 si está libre.
  */
-function viable_project_code_in_use($code, $exclude_id = 0) {
+function viable_find_project_by_code($code, $exclude_id = 0) {
     $code = trim((string) $code);
     if ($code === '') {
-        return false;
+        return 0;
     }
 
     $args = [
@@ -107,7 +107,97 @@ function viable_project_code_in_use($code, $exclude_id = 0) {
         $args['post__not_in'] = [(int) $exclude_id];
     }
 
-    return !empty(get_posts($args));
+    $ids = get_posts($args);
+    return $ids ? (int) $ids[0] : 0;
+}
+
+/**
+ * Mensaje de código duplicado que identifica al proyecto que lo tiene.
+ */
+function viable_duplicate_code_message($code, $project_id) {
+    $status = get_post_status_object(get_post_status($project_id));
+
+    return sprintf(
+        'El código "%s" ya lo usa el proyecto "%s" (#%d, %s).',
+        sanitize_text_field(wp_unslash($code)),
+        wp_strip_all_tags(get_post_field('post_title', $project_id, 'raw')) ?: 'sin título',
+        $project_id,
+        $status ? $status->label : 'estado desconocido'
+    );
+}
+
+/**
+ * Listado de admin: columna Código, ordenable e incluida en el buscador.
+ */
+add_filter('manage_project_posts_columns', 'viable_project_admin_columns');
+
+function viable_project_admin_columns($columns) {
+    $new_columns = [];
+    foreach ($columns as $key => $label) {
+        $new_columns[$key] = $label;
+        if ($key === 'title') {
+            $new_columns['project_code'] = 'Código';
+        }
+    }
+    return $new_columns;
+}
+
+add_action('manage_project_posts_custom_column', 'viable_project_admin_column_content', 10, 2);
+
+function viable_project_admin_column_content($column, $post_id) {
+    if ($column === 'project_code') {
+        $code = trim((string) get_post_meta($post_id, 'code', true));
+        echo $code !== '' ? esc_html($code) : '—';
+    }
+}
+
+add_filter('manage_edit-project_sortable_columns', 'viable_project_admin_sortable_columns');
+
+function viable_project_admin_sortable_columns($columns) {
+    $columns['project_code'] = 'project_code';
+    return $columns;
+}
+
+function viable_is_project_admin_list_query($query) {
+    global $pagenow;
+    return is_admin()
+        && $pagenow === 'edit.php'
+        && $query->is_main_query()
+        && $query->get('post_type') === 'project';
+}
+
+add_filter('posts_search', 'viable_project_admin_search_by_code', 10, 2);
+
+function viable_project_admin_search_by_code($search, $query) {
+    global $wpdb;
+
+    $term = trim((string) $query->get('s'));
+    if ($search === '' || $term === '' || !viable_is_project_admin_list_query($query)) {
+        return $search;
+    }
+
+    // $search viene como " AND (...)": se amplía con los que coinciden por código
+    return " AND ((1=1 $search)" . $wpdb->prepare(
+        " OR {$wpdb->posts}.ID IN (
+            SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = 'code' AND meta_value LIKE %s
+        ))",
+        '%' . $wpdb->esc_like($term) . '%'
+    );
+}
+
+add_filter('posts_orderby', 'viable_project_admin_order_by_code', 10, 2);
+
+function viable_project_admin_order_by_code($orderby, $query) {
+    global $wpdb;
+
+    if ($query->get('orderby') !== 'project_code' || !viable_is_project_admin_list_query($query)) {
+        return $orderby;
+    }
+
+    // Subconsulta y no meta_key, para no ocultar los proyectos sin código
+    $order = strtoupper((string) $query->get('order')) === 'DESC' ? 'DESC' : 'ASC';
+    return "(SELECT MAX(meta_value) FROM {$wpdb->postmeta}
+        WHERE post_id = {$wpdb->posts}.ID AND meta_key = 'code') $order, {$wpdb->posts}.ID $order";
 }
 
 function viable_project_state_number($state) {
@@ -177,8 +267,9 @@ function viable_validate_project_code_admin_save() {
     $code = isset($acf_data['field_697e0502309ee']) ? $acf_data['field_697e0502309ee'] : '';
     $post_id = isset($_POST['post_ID']) ? (int) $_POST['post_ID'] : 0;
 
-    if (viable_project_code_in_use($code, $post_id)) {
-        acf_add_validation_error('acf[field_697e0502309ee]', 'Ya existe otro proyecto con este código.');
+    $existing_id = viable_find_project_by_code($code, $post_id);
+    if ($existing_id) {
+        acf_add_validation_error('acf[field_697e0502309ee]', esc_html(viable_duplicate_code_message($code, $existing_id)));
     }
 }
 
@@ -196,8 +287,9 @@ function viable_validate_project_code_rest_save($prepared_post, $request) {
 
     $post_id = isset($prepared_post->ID) ? (int) $prepared_post->ID : 0;
 
-    if (viable_project_code_in_use($acf['code'], $post_id)) {
-        return new WP_Error('viable_duplicate_code', 'Ya existe otro proyecto con el código "' . $acf['code'] . '".', ['status' => 400]);
+    $existing_id = viable_find_project_by_code($acf['code'], $post_id);
+    if ($existing_id) {
+        return new WP_Error('viable_duplicate_code', viable_duplicate_code_message($acf['code'], $existing_id), ['status' => 400]);
     }
 
     return $prepared_post;
